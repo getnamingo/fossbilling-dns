@@ -203,11 +203,59 @@
                 </div>
             </div>
 
+            <div class="col-12">
+                <div class="card">
+                    <div class="card-body">
+                        <div class="d-flex flex-wrap align-items-center justify-content-between gap-3">
+                            <div>
+                                <h4 class="card-title mb-1">{{ 'Automatic SSL certificates'|trans }}</h4>
+                                <p class="text-secondary mb-1">{{ 'Let your ACME client issue and renew certificates for this domain and its wildcard.'|trans }}</p>
+                                <small>{{ 'TXT access only'|trans }} · <code class="d-inline-block text-break mw-100">_acme-challenge.{{ service.domain_name }}</code></small>
+                            </div>
+                            <button type="button" id="acme-generate" class="btn btn-outline-primary{% if service.has_acme_token %} d-none{% endif %}"
+                                    onclick="manageAcmeToken(this, 'generate')">{{ 'Generate ACME token'|trans }}</button>
+                            <button type="button" id="acme-revoke" class="btn btn-outline-danger{% if not service.has_acme_token %} d-none{% endif %}"
+                                    onclick="manageAcmeToken(this, 'revoke')">{{ 'Revoke token'|trans }}</button>
+                        </div>
+                        <div id="acme-secret" class="mt-3 d-none" aria-live="polite">
+                            <label for="acme-token" class="form-label">{{ 'Save this token now. It will only be shown once.'|trans }}</label>
+                            <div class="input-group">
+                                <input id="acme-token" class="form-control font-monospace" readonly autocomplete="off" onclick="this.select()">
+                                <button type="button" class="btn btn-outline-secondary" onclick="copyDnsValue(document.getElementById('acme-token').value)">{{ 'Copy'|trans }}</button>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
         </div>
     </div>
 </div>
 
 <script>
+function manageAcmeToken(button, action) {
+    if (action === 'revoke' && !confirm('{{ 'Revoke this token? Automated renewals using it will stop.'|trans|e('js') }}')) return;
+
+    button.disabled = true;
+    FOSSBilling.api.client.post('servicedns/acme_token', { order_id: {{ order.id }}, action }, function (result) {
+        button.disabled = false;
+        document.getElementById('acme-token').value = result.token || '';
+        document.getElementById('acme-secret').classList.toggle('d-none', !result.token);
+        document.getElementById('acme-generate').classList.toggle('d-none', !!result.token);
+        document.getElementById('acme-revoke').classList.toggle('d-none', !result.token);
+        if (result.token) document.getElementById('acme-token').select();
+        else FOSSBilling.ui.notify('{{ 'ACME token revoked'|trans|e('js') }}', 'success');
+    }, function (error) {
+        button.disabled = false;
+        FOSSBilling.ui.notify(error.message, 'error');
+    });
+}
+
+window.addEventListener('pagehide', function () {
+    document.getElementById('acme-token').value = '';
+    document.getElementById('acme-secret').classList.add('d-none');
+});
+
 function dnsFlash(message) {
     sessionStorage.setItem('dns-flash-message', message);
     window.location.reload();

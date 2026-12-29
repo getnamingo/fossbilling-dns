@@ -18,6 +18,20 @@ namespace Box\Mod\Servicedns\Api;
 
 class Guest extends \FOSSBilling\Api\AbstractApi
 {
+    /** DNS-01 hook. The bearer token is independent of the client's billing session. */
+    public function acme(array $data): bool
+    {
+        $request = $this->di['request'];
+        if (!$request->isMethod('POST')) {
+            throw new \FOSSBilling\InformationException('Use POST for DNS challenges.', null, 405);
+        }
+        if (!preg_match('/^Bearer ([a-f0-9]{64})$/D', $request->headers->get('Authorization', ''), $matches)) {
+            throw new \FOSSBilling\InformationException('Invalid or inactive ACME token.', null, 403);
+        }
+
+        return $this->getService()->acmeChallenge(hash('sha256', $matches[1]), $data);
+    }
+
     /** Return only public nameservers for an enabled DNS product. */
     public function nameservers($data): array
     {
