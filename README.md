@@ -50,6 +50,26 @@ Provider-specific settings:
 
 Provider credentials remain in the private product/service configuration and are not copied into client-visible cart or order configuration.
 
+## ACME DNS-01
+
+For existing installations, run `php modules/Servicedns/upgrade.php` after copying the files and before serving requests. This creates `service_dns_acme`. Use HTTPS, forward the `Authorization` header to PHP and keep it out of logs.
+
+Open an active DNS order and choose **Generate ACME token** at the bottom of the page. Store the token securely on the server running your ACME client. Anyone holding it can validate certificates for the hosted name and its wildcard. Only a hash is stored. To replace a token, revoke it first.
+
+Send both actions to the same endpoint under your billing URL. For example, a hook for `example.org` would send
+
+```http
+POST /api/guest/servicedns/acme HTTP/1.1
+Authorization: Bearer <ACME token>
+Content-Type: application/json
+
+{"action":"deploy","domain":"example.org","value":"<DNS-01 TXT value>"}
+```
+
+- Use the exact hosted domain in ASCII for both the apex and wildcard. The server fixes the record to TXT at `_acme-challenge.example.org` and uses the order's Cardo configuration.
+- Send the 43-character unpadded base64url DNS-01 value. After validation, repeat with `"action":"cleanup"` and the same value. Both actions are safe to retry. Check for `{"result":true,"error":null}`.
+- The token requires an active account and DNS order. Revoking it stops future requests. It does not remove existing TXT records or revoke certificates.
+
 ## Upgrade
 
 To upgrade the DNS hosting module to the latest version, download the newest release and replace the existing module files.

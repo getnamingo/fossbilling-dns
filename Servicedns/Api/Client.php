@@ -48,6 +48,18 @@ class Client extends \FOSSBilling\Api\AbstractApi
         return $this->getService()->delRecord($data, $this->getIdentity());
     }
 
+    public function acme_token(array $data): \Symfony\Component\HttpFoundation\JsonResponse
+    {
+        if (!$this->di['request']->isMethod('POST')) {
+            throw new \FOSSBilling\InformationException('Use POST to manage ACME tokens.', null, 405);
+        }
+
+        $result = $this->getService()->manageAcmeToken($data, $this->getIdentity());
+        return new \Symfony\Component\HttpFoundation\JsonResponse(
+            ['result' => $result, 'error' => null], 200, ['Cache-Control' => 'private, no-store']
+        );
+    }
+
     public function dnssec($data): array
     {
         return $this->getService()->getDnssec(

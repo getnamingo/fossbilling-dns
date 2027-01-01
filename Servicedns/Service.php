@@ -203,6 +203,7 @@ class Service implements InjectionAwareInterface
             'created_at' => $model->created_at,
             'updated_at' => $model->updated_at,
             'domain_name' => $model->domain_name,
+            'has_acme_token' => (bool)$this->di['db']->getCell('SELECT 1 FROM service_dns_acme WHERE domain_id = ?', [$model->id]),
             'records' => $this->di['db']->getAll('SELECT id, type, host, value, ttl, priority FROM service_dns_records WHERE domain_id = :id', [':id' => $model->id]),
             'config' => $this->publicConfig($this->decodeConfig($model->config)),
         ];
@@ -314,6 +315,122 @@ class Service implements InjectionAwareInterface
         return true;
     }
 
+    public function manageAcmeToken(array $data, $identity): array
+    {
+        $zone = $this->managedZone($data, $identity);
+        $pdo = $this->di['pdo'];
+        $action = $data['action'] ?? null;
+        if ($action === 'revoke') {
+            $pdo->prepare('DELETE FROM service_dns_acme WHERE domain_id = ?')->execute([$zone->id]);
+            return ['token' => null];
+        }
+        if ($action !== 'generate') {
+            throw new \FOSSBilling\InformationException('Invalid token action.', null, 400);
+        }
+
+        $token = bin2hex(random_bytes(32));
+        try {
+            $pdo->prepare('INSERT INTO service_dns_acme (domain_id, order_id, client_id, domain_name, token_hash)
+                           VALUES (?, ?, ?, ?, ?)')
+                ->execute([$zone->id, (int)$data['order_id'], $zone->client_id, $zone->domain_name, hash('sha256', $token)]);
+        } catch (\PDOException $e) {
+            if ($e->getCode() !== '23000') throw $e;
+            throw new \FOSSBilling\InformationException('Revoke the current ACME token before generating another.', null, 409);
+        }
+        return ['token' => $token];
+    }
+
+    public function acmeChallenge(string $hash, array $data): bool
+    {
+        $action = $data['action'] ?? null;
+        $domain = $data['domain'] ?? null;
+        $value = $data['value'] ?? null;
+        if (!in_array($action, ['deploy', 'cleanup'], true) || !is_string($domain)
+            || !is_string($value) || !preg_match('/^[A-Za-z0-9_-]{43}$/D', $value)) {
+            throw new \FOSSBilling\InformationException('Invalid DNS-01 challenge.', null, 400);
+        }
+
+        // Serialize simultaneous apex and wildcard challenges, including read/modify/write providers.
+        $pdo = $this->di['pdo'];
+        $pdo->beginTransaction();
+        try {
+            $sql = "SELECT z.id FROM service_dns_acme a
+                    JOIN service_dns z ON z.id = a.domain_id AND z.client_id = a.client_id AND z.domain_name = a.domain_name
+                    JOIN client_order o ON o.id = a.order_id AND o.service_id = z.id AND o.client_id = a.client_id
+                    JOIN client c ON c.id = a.client_id
+                    WHERE a.token_hash = ? AND o.service_type = 'dns' AND o.status = 'active' AND c.status = 'active'";
+            if ($pdo->getAttribute(\PDO::ATTR_DRIVER_NAME) === 'mysql') $sql .= ' FOR UPDATE';
+            $id = $this->di['db']->getCell($sql, [$hash]);
+            $zone = $id ? $this->di['db']->findOne('service_dns', 'id = ?', [$id]) : null;
+            if (!$zone || strtolower($domain) !== $zone->domain_name) {
+                throw new \FOSSBilling\InformationException('Invalid or inactive ACME token.', null, 403);
+            }
+
+            $this->applyAcmeChallenge($zone, $action, $value);
+            $pdo->commit();
+            return true;
+        } catch (\Throwable $e) {
+            if ($pdo->inTransaction()) $pdo->rollBack();
+            if ($e instanceof \FOSSBilling\InformationException) throw $e;
+            // Provider exceptions may contain credentials or request URLs.
+            throw new \FOSSBilling\InformationException('Could not update the DNS challenge.', null, 502);
+        }
+    }
+
+    private function applyAcmeChallenge(OODBBean $zone, string $action, string $value): void
+    {
+        $config = $this->providerConfig($zone);
+        $record = $this->recordData([
+            'record_name' => '_acme-challenge', 'record_type' => 'TXT',
+            'record_value' => $value, 'record_ttl' => $config['provider'] === 'Desec' ? 3600 : 300,
+        ], $config);
+
+        $rows = $this->di['db']->getAll(
+            "SELECT id, recordId, value FROM service_dns_records WHERE domain_id = ? AND host = '_acme-challenge' AND type = 'TXT'",
+            [$zone->id]
+        );
+        // Compare TXT data byte-for-byte, independent of the database collation.
+        $values = array_column($rows, 'value');
+        $match = array_search($record['record_value'], $values, true);
+        if ($action === 'deploy' && $match !== false) return;
+        if ($action === 'cleanup' && $match === false) return;
+
+        if ($config['provider'] === 'Desec' && $rows) {
+            // Cardo rebuilds this entire RRset from local rows. Never overwrite out-of-band values.
+            $dns = new \Namingo\Cardo\DNS\Providers\Desec($config);
+            $remote = $dns->retrieveSpecificRRset($zone->domain_name, '_acme-challenge', 'TXT');
+            sort($values, SORT_STRING);
+            sort($remote['records'], SORT_STRING);
+            if ($values !== $remote['records']) {
+                throw new \FOSSBilling\InformationException('The DNS challenge records are out of sync.', null, 409);
+            }
+            $record['record_ttl'] = (int)$remote['ttl'];
+            if ($action === 'deploy') {
+                // A deSEC PATCH returns the RRset, not a scalar record ID for Cardo to store.
+                $values[] = $record['record_value'];
+                $dns->modifyRRset($zone->domain_name, '_acme-challenge', 'TXT', [
+                    'records' => $values, 'ttl' => $record['record_ttl'],
+                ]);
+                $this->di['pdo']->prepare("INSERT INTO service_dns_records (domain_id, host, type, value, ttl)
+                                          VALUES (?, '_acme-challenge', 'TXT', ?, ?)")
+                    ->execute([$zone->id, $record['record_value'], $record['record_ttl']]);
+                return;
+            }
+        }
+        if ($action === 'deploy') {
+            $this->cardo()->addRecord($record + $config);
+            return;
+        }
+
+        // Refuse ambiguous provider lookups, including Cardo's legacy placeholder IDs.
+        $providerId = $rows[$match]['recordId'];
+        if (in_array($config['provider'], ['Vultr', 'DNSimple'], true)
+            && (!$providerId || preg_match('/^[0-9a-f]{13}$/iD', $providerId))) {
+            throw new \FOSSBilling\InformationException('Missing DNS challenge record ID.', null, 409);
+        }
+        $this->cardo()->delRecord(['record_id' => (int)$rows[$match]['id']] + $record + $config);
+    }
+
     public function getDnssec(array $data, $identity = null): array
     {
         $model = $this->managedZone($data, $identity);
@@ -405,6 +522,14 @@ class Service implements InjectionAwareInterface
             PRIMARY KEY (`id`),
             UNIQUE KEY `uniq_domain_name` (`domain_name`)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+        CREATE TABLE IF NOT EXISTS `service_dns_acme` (
+            `domain_id` BIGINT(20) NOT NULL PRIMARY KEY,
+            `order_id` BIGINT(20) NOT NULL,
+            `client_id` BIGINT(20) NOT NULL,
+            `domain_name` VARCHAR(253) NOT NULL,
+            `token_hash` CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL UNIQUE,
+            FOREIGN KEY (`domain_id`) REFERENCES `service_dns`(`id`) ON DELETE CASCADE
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
         CREATE TABLE IF NOT EXISTS `service_dns_records` (
             `id` BIGINT(20) NOT NULL AUTO_INCREMENT,
             `domain_id` BIGINT(20) NOT NULL,
@@ -430,6 +555,7 @@ class Service implements InjectionAwareInterface
      */
     public function uninstall(): bool
     {
+        $this->di['db']->exec('DROP TABLE IF EXISTS `service_dns_acme`');
         $this->di['db']->exec('DROP TABLE IF EXISTS `service_dns_records`');
         $this->di['db']->exec('DROP TABLE IF EXISTS `service_dns`');
 
