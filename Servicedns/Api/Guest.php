@@ -3,9 +3,11 @@
 /*
  * FOSSBilling-DNS module
  *
- * Copyright (c) 2023-2026 Taras Kondratyuk
- * Copyright (c) 2025-2026 Namingo contributors
- * Copyright (c) 2026 Terbora Ltd.
+ * Copyright (c) 2023-2027 Association NAMINGO
+ * Copyright (c) 2025-2027 Namingo contributors
+ *
+ * Originally developed by Taras Kondratyuk,
+ * with contributions from Terbora Ltd.
  *
  * Licensed under the Apache License, Version 2.0.
  * May contain portions of FOSSBilling sample modules, also licensed under Apache-2.0.

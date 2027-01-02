@@ -13,7 +13,7 @@ FOSSBilling DNS uses **Cardo DNS** for provider integration. See the [Cardo DNS 
 ## Installation
 
 > [!WARNING]
-> **fossbilling-dns v1.2.8** requires **FOSSBilling v0.8.8+** and **PHP 8.3+**.
+> **fossbilling-dns v1.3.0** requires **FOSSBilling v0.8.8+** and **PHP 8.3+**.
 >
 > If you are using **FOSSBilling v0.7.2**, please use **fossbilling-dns v1.1.2** instead.
 
@@ -91,9 +91,9 @@ From your server:
 
 ```bash
 cd /tmp
-wget https://github.com/getnamingo/fossbilling-dns/releases/download/v1.2.8/fossbilling-dns-v1.2.8.tar.gz
-tar xzf fossbilling-dns-v1.2.8.tar.gz
-cd fossbilling-dns-v1.2.8
+wget https://github.com/getnamingo/fossbilling-dns/releases/download/v1.3.0/fossbilling-dns-v1.3.0.tar.gz
+tar xzf fossbilling-dns-v1.3.0.tar.gz
+cd fossbilling-dns-v1.3.0
 cp -a Servicedns/. /path/to/FOSSBilling/modules/Servicedns/
 cd /path/to/FOSSBilling
 php modules/Servicedns/upgrade.php
